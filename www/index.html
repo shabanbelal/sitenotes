@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ملاحظات الموقع</title>
+<style>
+  :root { --g:#1b5e3b; --bg:#f4f7f5; --fg:#17211b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141a16; --fg:#e8efe9; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Noto Naskh Arabic","Cairo",system-ui,sans-serif; background:var(--bg); color:var(--fg); min-height:100vh; display:flex; flex-direction:column; }
+  header { background:var(--g); color:#fff; padding:10px 12px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; flex:1; }
+  button, label.btn { background:#fff; color:var(--g); border:0; border-radius:8px; padding:8px 12px; font:inherit; font-weight:700; cursor:pointer; }
+  button.on { background:#ffd54f; color:#000; }
+  main { flex:1; display:flex; align-items:center; justify-content:center; padding:8px; }
+  canvas { max-width:100%; max-height:70vh; touch-action:none; background:#000; border-radius:6px; }
+  #hint { text-align:center; opacity:.7; padding:30px; }
+  footer { display:flex; gap:10px; align-items:center; justify-content:center; padding:10px; flex-wrap:wrap; }
+  .sw { width:30px; height:30px; border-radius:50%; border:2px solid #666; }
+  .sw.sel { border:4px solid var(--g); }
+  footer button { background:var(--g); color:#fff; }
+  input[type=file] { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ملاحظات الموقع</h1>
+  <label class="btn">📷 كاميرا<input id="cam" type="file" accept="image/*" capture="environment"></label>
+  <label class="btn">🖼️ معرض<input id="gal" type="file" accept="image/*"></label>
+  <button id="save">💾 حفظ</button>
+</header>
+<main>
+  <div id="hint">صوّر أو اختر صورة للبدء</div>
+  <canvas id="c" hidden></canvas>
+</main>
+<footer>
+  <button id="mText" class="on">✏️ نص</button>
+  <button id="mDraw">🖊️ رسم</button>
+  <span id="colors"></span>
+  <button id="undo">↩️ تراجع</button>
+</footer>
+
+<script>
+(function () {
+  var cv = document.getElementById('c'), ctx = cv.getContext('2d');
+  var img = null, notes = [], strokes = [], mode = 'text', color = '#ff2d2d';
+  var COLORS = ['#ff2d2d', '#ffe600', '#ffffff', '#7CFC00'];
+  var drag = null, cur = null, hint = document.getElementById('hint');
+
+  // color swatches
+  var box = document.getElementById('colors');
+  COLORS.forEach(function (c) {
+    var s = document.createElement('button');
+    s.className = 'sw' + (c === color ? ' sel' : '');
+    s.style.background = c; s.style.padding = 0;
+    s.onclick = function () {
+      color = c;
+      [].forEach.call(box.children, function (x) { x.classList.remove('sel'); });
+      s.classList.add('sel');
+    };
+    box.appendChild(s);
+  });
+
+  function setMode(m) {
+    mode = m;
+    document.getElementById('mText').classList.toggle('on', m === 'text');
+    document.getElementById('mDraw').classList.toggle('on', m === 'draw');
+  }
+  document.getElementById('mText').onclick = function () { setMode('text'); };
+  document.getElementById('mDraw').onclick = function () { setMode('draw'); };
+
+  function load(file) {
+    if (!file) return;
+    var u = URL.createObjectURL(file), im = new Image();
+    im.onload = function () {
+      var max = 1800, s = Math.min(1, max / Math.max(im.width, im.height));
+      cv.width = Math.round(im.width * s); cv.height = Math.round(im.height * s);
+      img = im; notes = []; strokes = [];
+      hint.hidden = true; cv.hidden = false; draw();
+      URL.revokeObjectURL(u);
+    };
+    im.src = u;
+  }
+  document.getElementById('cam').onchange = function (e) { load(e.target.files[0]); e.target.value = ''; };
+  document.getElementById('gal').onchange = function (e) { load(e.target.files[0]); e.target.value = ''; };
+
+  function fs() { return Math.round(cv.width / 26); }
+
+  function wrap(text, maxW) {
+    var out = [];
+    text.split('\n').forEach(function (para) {
+      var words = para.split(' '), line = '';
+      words.forEach(function (w) {
+        var t = line ? line + ' ' + w : w;
+        if (ctx.measureText(t).width > maxW && line) { out.push(line); line = w; } else { line = t; }
+      });
+      out.push(line);
+    });
+    return out;
+  }
+
+  function layout(n) {
+    var f = fs(), pad = f * 0.45;
+    ctx.font = '700 ' + f + 'px "Noto Naskh Arabic","Cairo",system-ui,sans-serif';
+    ctx.direction = 'rtl';
+    var lines = wrap(n.text, cv.width * 0.7 - pad * 2), w = 0;
+    lines.forEach(function (l) { w = Math.max(w, ctx.measureText(l).width); });
+    n.lines = lines; n.w = w + pad * 2; n.h = lines.length * f * 1.5 + pad; n.pad = pad; n.f = f;
+  }
+
+  function draw() {
+    if (!img) return;
+    ctx.drawImage(img, 0, 0, cv.width, cv.height);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    strokes.forEach(function (s) {
+      ctx.strokeStyle = s.color; ctx.lineWidth = Math.max(4, cv.width / 250);
+      ctx.beginPath();
+      s.pts.forEach(function (p, i) { i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); });
+      if (s.pts.length === 1) ctx.lineTo(s.pts[0].x + 0.1, s.pts[0].y);
+      ctx.stroke();
+    });
+    notes.forEach(function (n) {
+      layout(n);
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(n.x, n.y, n.w, n.h);
+      ctx.strokeStyle = n.color; ctx.lineWidth = Math.max(2, cv.width / 500);
+      ctx.strokeRect(n.x, n.y, n.w, n.h);
+      ctx.fillStyle = n.color; ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+      n.lines.forEach(function (l, i) {
+        ctx.fillText(l, n.x + n.w - n.pad, n.y + n.pad * 0.6 + i * n.f * 1.5);
+      });
+    });
+  }
+
+  function pos(e) {
+    var r = cv.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * cv.width / r.width, y: (e.clientY - r.top) * cv.height / r.height };
+  }
+  function hit(p) {
+    for (var i = notes.length - 1; i >= 0; i--) {
+      var n = notes[i];
+      if (p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h) return n;
+    }
+    return null;
+  }
+
+  cv.addEventListener('pointerdown', function (e) {
+    if (!img) return;
+    cv.setPointerCapture(e.pointerId);
+    var p = pos(e);
+    if (mode === 'draw') {
+      cur = { color: color, pts: [p] }; strokes.push(cur); draw();
+    } else {
+      var n = hit(p);
+      drag = { note: n, start: p, moved: false, ox: n ? p.x - n.x : 0, oy: n ? p.y - n.y : 0 };
+    }
+  });
+  cv.addEventListener('pointermove', function (e) {
+    var p = pos(e);
+    if (cur) { cur.pts.push(p); draw(); }
+    else if (drag) {
+      if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 8) drag.moved = true;
+      if (drag.note && drag.moved) { drag.note.x = p.x - drag.ox; drag.note.y = p.y - drag.oy; draw(); }
+    }
+  });
+  cv.addEventListener('pointerup', function (e) {
+    if (cur) { cur = null; return; }
+    if (!drag) return;
+    var d = drag; drag = null;
+    if (d.moved) return;
+    if (d.note) {
+      var t = prompt('عدّل الملاحظة (اتركها فاضية للحذف)', d.note.text);
+      if (t === null) return;
+      t = t.trim();
+      if (!t) notes.splice(notes.indexOf(d.note), 1); else d.note.text = t;
+    } else {
+      var t2 = prompt('اكتب الملاحظة');
+      if (t2 && t2.trim()) notes.push({ text: t2.trim(), x: d.start.x, y: d.start.y, color: color });
+    }
+    draw();
+  });
+
+  document.getElementById('undo').onclick = function () {
+    if (mode === 'draw' && strokes.length) strokes.pop(); else if (notes.length) notes.pop();
+    draw();
+  };
+
+  function toast(m){ var t=document.createElement('div'); t.textContent=m;
+    t.style.cssText='position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:#000c;color:#fff;padding:10px 16px;border-radius:8px;z-index:9';
+    document.body.appendChild(t); setTimeout(function(){t.remove();},2500); }
+
+  document.getElementById('save').onclick = function () {
+    if (!img) return;
+    var name = 'site_' + Date.now() + '.png';
+    var P = window.Capacitor && window.Capacitor.Plugins;
+    if (P && P.Filesystem && P.Share) {
+      var b64 = cv.toDataURL('image/png').split(',')[1];
+      P.Filesystem.writeFile({ path: name, data: b64, directory: 'CACHE' })
+        .then(function (r) { return P.Share.share({ title: 'ملاحظات الموقع', files: [r.uri] }); })
+        .catch(function (e) { if (e && String(e.message||e).indexOf('anceled') < 0) toast('تعذر الحفظ'); });
+      return;
+    }
+    cv.toBlob(function (b) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(b); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+    }, 'image/png');
+  };
+})();
+</script>
+</body>
+</html>
